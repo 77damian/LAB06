@@ -15,15 +15,31 @@ class SqliteSink:
         if flush_seconds < 0:
             raise ValueError("flush_seconds must not be negative")
 
-        self._conn = connect_writer(path)
+        self._retry_sleep: Callable[[float], None] = time.sleep
+        self._monotonic: Callable[[], float] = time.monotonic
+
+        deadline = self._monotonic() + 30.0
+        delay = 0.05
+
+        while True:
+            try:
+                self._conn = connect_writer(path)
+                break
+            except sqlite3.OperationalError as error:
+                if self._monotonic() >= deadline:
+                    raise RuntimeError(
+                        f"Could not open SQLite database after 30 seconds: {path}"
+                    ) from error
+                self._retry_sleep(delay)
+                delay = min(delay * 2.0, 1.0)
+
         self._batch_size = batch_size
         self._flush_seconds = flush_seconds
         self._buffer: list[tuple] = []
         self._last_flush = time.monotonic()
         self._closed = False
         self._written = 0
-        self._retry_sleep: Callable[[float], None] = time.sleep
-        self._monotonic: Callable[[], float] = time.monotonic
+
 
     def write(self, reading: dict) -> None:
         if self._closed:

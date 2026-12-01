@@ -42,7 +42,7 @@ def run_simulation(config: dict) -> Path:
     limit = config["simulation"]["max_readings"]
     incoming = source if limit is None else islice(source, limit)
 
-    
+    sink = None
     try:
         db_path = os.environ.get("DB_PATH")
         if db_path:
@@ -51,11 +51,20 @@ def run_simulation(config: dict) -> Path:
         with raw_path.open("x", encoding="utf-8", newline="\n") as output:
             def record_incoming():
                 nonlocal count
+                heartbeat_deadline = time.monotonic() + 60.0
                 for raw in incoming:
                     append_reading(output, raw, config["recording"]["fsync"])
                     count += 1
                     if sink is not None:
                         sink.write(raw)
+
+                    if time.monotonic() >= heartbeat_deadline:
+                        LOGGER.info(
+                            "Heartbeat: %d readings written to SQLite",
+                            sink.written_count if sink is not None else 0,
+                        )
+                        heartbeat_deadline += 60.0
+
                     LOGGER.debug("Recorded %s / %s / %s", raw["room"], raw["sensor_id"], raw["metric"])
                     yield raw
 
@@ -84,7 +93,11 @@ def run_simulation(config: dict) -> Path:
         metadata["error"] = f"{type(error).__name__}: {error}"
         raise  # A storage/processing error must produce a non-zero exit status.
     finally:
-        source.close()
+        try:
+            if sink is not None:
+                sink.close()
+        finally:
+            source.close()
         metadata.update(status=status, records_saved=count, selected_records=selected_count,
                         finished_at=datetime.now(timezone.utc).isoformat(),
                         elapsed_seconds=time.monotonic() - started)
