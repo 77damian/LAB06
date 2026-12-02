@@ -276,10 +276,10 @@ def _render_line_chart(chart_cols: dict[str, list[Any]], metric: str, unit: str)
         alt.Chart(long)
         .mark_line()
         .encode(
-            x=alt.X("time:T", title="Time (UTC)"),
+            x=alt.X("time:T", title="Time (UTC)", scale=alt.Scale(type="utc")),
             y=alt.Y("Value:Q", title=f"{metric} ({unit})", scale=alt.Scale(zero=False)),
             color=alt.Color("Series:N", legend=alt.Legend(orient="bottom", title=None)),
-            tooltip=[alt.Tooltip("time:T", title="Time (UTC)", format="%Y-%m-%d %H:%M:%S"),
+            tooltip=[alt.Tooltip("time:T", title="Time (UTC)", format="%Y-%m-%d %H:%M:%S", timeUnit="utcyearmonthdatehoursminutesseconds"),
                      alt.Tooltip("Series:N"), alt.Tooltip("Value:Q", format=".3f")],
         )
         .properties(height=380)
