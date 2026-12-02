@@ -256,11 +256,39 @@ def _render_health_banner(
 
 
 def _render_line_chart(chart_cols: dict[str, list[Any]], metric: str, unit: str) -> None:
-    y_cols = [name for name in chart_cols if name != "Time (UTC)"]
-    kwargs: dict[str, Any] = {"x": "Time (UTC)", "y": y_cols}
-    if "y_label" in inspect.signature(st.line_chart).parameters:
-        kwargs["y_label"] = f"{metric} ({unit})"
-    st.line_chart(chart_cols, **kwargs)
+    """Draw the series with an auto-scaled y axis (st.line_chart forces zero into it,
+    which flattens narrow-range series such as humidity or pressure)."""
+    try:
+        import altair as alt
+        import pandas as pd
+    except ImportError:  # keep the dashboard usable without altair
+        y_cols = [name for name in chart_cols if name != "Time (UTC)"]
+        kwargs: dict[str, Any] = {"x": "Time (UTC)", "y": y_cols}
+        if "y_label" in inspect.signature(st.line_chart).parameters:
+            kwargs["y_label"] = f"{metric} ({unit})"
+        st.line_chart(chart_cols, **kwargs)
+        return
+
+    frame = pd.DataFrame(chart_cols)
+    long = frame.melt("Time (UTC)", var_name="Series", value_name="Value")
+    long = long.rename(columns={"Time (UTC)": "time"})
+    chart = (
+        alt.Chart(long)
+        .mark_line()
+        .encode(
+            x=alt.X("time:T", title="Time (UTC)"),
+            y=alt.Y("Value:Q", title=f"{metric} ({unit})", scale=alt.Scale(zero=False)),
+            color=alt.Color("Series:N", legend=alt.Legend(orient="bottom", title=None)),
+            tooltip=[alt.Tooltip("time:T", title="Time (UTC)", format="%Y-%m-%d %H:%M:%S"),
+                     alt.Tooltip("Series:N"), alt.Tooltip("Value:Q", format=".3f")],
+        )
+        .properties(height=380)
+        .interactive()
+    )
+    try:
+        st.altair_chart(chart, width="stretch")  # streamlit >= 1.50
+    except TypeError:
+        st.altair_chart(chart, use_container_width=True)
 
 
 def _render_live_body(

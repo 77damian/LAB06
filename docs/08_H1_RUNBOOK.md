@@ -44,5 +44,16 @@ Start only after H2, H3 and H5 are merged and `docker compose up` works. Keep th
 
 ## Known notes
 
-- `config/simulation_24h.json` uses the old Gaussian generator. After H3 is merged, add `model: "realistic"` to the sensors.
+- `config/simulation_24h.json` now uses the H3 `realistic` model (`time_scale: 1`, a real day).
+
+## Demo mode (one simulated day in about 10 minutes)
+
+```bash
+cp .env.example .env
+# in .env set:  COLLECTOR_CONFIG=config/simulation_demo.json
+docker compose up --build
+# open http://localhost:8501  (Last 1 hour, pick a series; the daily curve builds up live)
+```
+
+`simulation_demo.json` is the 24h config with `time_scale: 144` and faster sampling (1/2/5 s). Stored timestamps stay real UTC; only the model's phase is accelerated, so the x axis shows ~10 real minutes that contain a full simulated day. Switch back to `config/simulation_24h.json` for the real run. Reset the data with `docker compose down -v`.
 - The dashboard healthcheck uses Python instead of `curl` (the slim image has no curl).

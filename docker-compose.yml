@@ -1,7 +1,7 @@
 services:
   collector:
     build: {context: ., dockerfile: Dockerfile.collector}
-    command: python run.py config/simulation_24h.json
+    command: python run.py ${COLLECTOR_CONFIG:-config/simulation_24h.json}
     env_file: .env
     volumes:
       - dbdata:/data
