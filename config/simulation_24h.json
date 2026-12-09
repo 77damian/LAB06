@@ -10,7 +10,11 @@
         "interval_seconds": 5.0,
         "mean": 21.0,
         "noise_std": 0.08,
-        "seed": 42
+        "seed": 42,
+        "model": "realistic",
+        "daily_amplitude": 2.0,
+        "peak_hour_utc": 15,
+        "time_scale": 1
       },
       {
         "room": "laboratory",
@@ -19,7 +23,11 @@
         "interval_seconds": 10.0,
         "mean": 45.0,
         "noise_std": 0.25,
-        "seed": 43
+        "seed": 43,
+        "model": "realistic",
+        "daily_amplitude": 2.0,
+        "peak_hour_utc": 15,
+        "time_scale": 1
       },
       {
         "room": "laboratory",
@@ -28,7 +36,9 @@
         "interval_seconds": 30.0,
         "mean": 1013.0,
         "noise_std": 0.1,
-        "seed": 44
+        "seed": 44,
+        "model": "realistic",
+        "time_scale": 1
       },
       {
         "room": "office",
@@ -37,7 +47,11 @@
         "interval_seconds": 10.0,
         "mean": 23.0,
         "noise_std": 0.1,
-        "seed": 45
+        "seed": 45,
+        "model": "realistic",
+        "daily_amplitude": 2.0,
+        "peak_hour_utc": 15,
+        "time_scale": 1
       }
     ]
   },

@@ -5,6 +5,8 @@ Environment variables:
     DB_PATH:              Path to SQLite database (default: '/data/sensors.db')
     REFRESH_SECONDS:      Default auto-refresh interval in seconds (default: '5')
     STALE_AFTER_SECONDS:  Age threshold for stale data warning (default: '30')
+    COLLECTOR_CONFIG:     Collector config, read for time_scale by the forecast
+                          (default: 'config/simulation_24h.json')
 
 Run locally with the mock backend:
     STORE_BACKEND=mock streamlit run dashboard.py
@@ -14,10 +16,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import inspect
 import os
+from pathlib import Path
 from typing import Any
 
 import streamlit as st
 
+import forecast
 from dashboard_helpers import (
     RANGE_CHOICES,
     apply_store_fetch,
@@ -256,11 +260,139 @@ def _render_health_banner(
 
 
 def _render_line_chart(chart_cols: dict[str, list[Any]], metric: str, unit: str) -> None:
-    y_cols = [name for name in chart_cols if name != "Time (UTC)"]
-    kwargs: dict[str, Any] = {"x": "Time (UTC)", "y": y_cols}
-    if "y_label" in inspect.signature(st.line_chart).parameters:
-        kwargs["y_label"] = f"{metric} ({unit})"
-    st.line_chart(chart_cols, **kwargs)
+    """Draw the series with an auto-scaled y axis (st.line_chart forces zero into it,
+    which flattens narrow-range series such as humidity or pressure)."""
+    try:
+        import altair as alt
+        import pandas as pd
+    except ImportError:  # keep the dashboard usable without altair
+        y_cols = [name for name in chart_cols if name != "Time (UTC)"]
+        kwargs: dict[str, Any] = {"x": "Time (UTC)", "y": y_cols}
+        if "y_label" in inspect.signature(st.line_chart).parameters:
+            kwargs["y_label"] = f"{metric} ({unit})"
+        st.line_chart(chart_cols, **kwargs)
+        return
+
+    frame = pd.DataFrame(chart_cols)
+    long = frame.melt("Time (UTC)", var_name="Series", value_name="Value")
+    long = long.rename(columns={"Time (UTC)": "time"})
+    chart = (
+        alt.Chart(long)
+        .mark_line()
+        .encode(
+            x=alt.X("time:T", title="Time (UTC)", scale=alt.Scale(type="utc")),
+            y=alt.Y("Value:Q", title=f"{metric} ({unit})", scale=alt.Scale(zero=False)),
+            color=alt.Color("Series:N", legend=alt.Legend(orient="bottom", title=None)),
+            tooltip=[alt.Tooltip("time:T", title="Time (UTC)", format="%Y-%m-%d %H:%M:%S", timeUnit="utcyearmonthdatehoursminutesseconds"),
+                     alt.Tooltip("Series:N"), alt.Tooltip("Value:Q", format=".3f")],
+        )
+        .properties(height=380)
+        .interactive()
+    )
+    try:
+        st.altair_chart(chart, width="stretch")  # streamlit >= 1.50
+    except TypeError:
+        st.altair_chart(chart, use_container_width=True)
+
+
+@st.cache_resource
+def _get_forecast_models() -> dict[str, Any]:
+    return forecast.load_models()
+
+
+def _collector_config_path() -> Path:
+    name = os.environ.get("COLLECTOR_CONFIG", "").strip() or "config/simulation_24h.json"
+    return Path(__file__).resolve().parent / name
+
+
+def _render_forecast_chart(rows: list[dict[str, Any]], metric: str, unit: str) -> None:
+    try:
+        import altair as alt
+        import pandas as pd
+    except ImportError:
+        st.table(rows)
+        return
+
+    chart = (
+        alt.Chart(pd.DataFrame(rows))
+        .mark_line(point=True)
+        .encode(
+            x=alt.X("time:T", title="Time (UTC)", scale=alt.Scale(type="utc")),
+            y=alt.Y("Value:Q", title=f"{metric} ({unit})", scale=alt.Scale(zero=False)),
+            color=alt.Color("Series:N", legend=alt.Legend(orient="bottom", title=None)),
+            strokeDash=alt.StrokeDash(
+                "Series:N",
+                scale=alt.Scale(domain=["Recent (model input)", "Forecast"], range=[[1, 0], [6, 4]]),
+                legend=None,
+            ),
+            tooltip=[alt.Tooltip("Series:N"), alt.Tooltip("Value:Q", format=".3f")],
+        )
+        .properties(height=300)
+    )
+    try:
+        st.altair_chart(chart, width="stretch")  # streamlit >= 1.50
+    except TypeError:
+        st.altair_chart(chart, use_container_width=True)
+
+
+def _render_forecast(
+    proxy: _CachedStoreProxy,
+    series: dict[str, str],
+    anchor: datetime,
+    unit: str,
+    scale: float,
+    offset: float,
+    state: dict[str, Any],
+) -> None:
+    """Predict from the readings that end at the latest one (any selected range)."""
+    st.subheader("Forecast (neural network)")
+    try:
+        models = _get_forecast_models()
+        time_scale = forecast.load_time_scale(_collector_config_path(), series)
+        name = forecast.series_name(series)
+        if name not in models:
+            raise forecast.ForecastUnavailable(f"No trained model for {name}.")
+        model = models[name]
+        span = timedelta(seconds=model["window"] * model["step_seconds"] / time_scale)
+        points, warn, info = apply_store_fetch(
+            state,
+            f"forecast:{name}",
+            lambda: proxy.get_readings(
+                None, series, anchor - span, anchor + timedelta(milliseconds=1), limit=100_000
+            ),
+        )
+        if warn:
+            st.warning(warn)
+        if info:
+            st.info(info)
+        if points is None:
+            return
+        result = forecast.make_forecast(models, series, points, anchor, time_scale)
+    except forecast.ForecastUnavailable as exc:
+        st.info(f"Forecast unavailable: {exc}")
+        return
+
+    def _row(point: dict[str, Any], label: str) -> dict[str, Any]:
+        return {"time": point["time"], "Value": point["value"] * scale + offset, "Series": label}
+
+    rows = [_row(p, "Recent (model input)") for p in result["history"]]
+    # Start the dashed line at the last observed step so the two lines connect.
+    rows.append(_row(result["history"][-1], "Forecast"))
+    rows += [_row(p, "Forecast") for p in result["forecast"]]
+
+    last = result["forecast"][-1]
+    error = result["test_mae"]["3h"] * scale
+    ahead = (last["time"] - anchor).total_seconds()
+    st.write(
+        f"Expected at {last['time'].strftime('%H:%M:%S UTC')}: "
+        f"**{format_number(last['value'] * scale + offset, 2, unit)}**"
+    )
+    _render_forecast_chart(rows, series["metric"], unit)
+    st.caption(
+        f"From the reading at {anchor.strftime('%Y-%m-%d %H:%M:%S UTC')}, about {ahead:.0f} s ahead "
+        f"(time_scale {time_scale:g}). Mean error 3 model-hours ahead on synthetic test data: "
+        f"{format_number(error, 2, unit)}. Trained only on generated data."
+    )
 
 
 def _render_live_body(
@@ -278,6 +410,7 @@ def _render_live_body(
     refresh_seconds: int,
     stale_after_seconds: float,
     series_list: list[dict[str, Any]],
+    show_forecast: bool = True,
 ) -> None:
     now_raw = datetime.now(timezone.utc)
     now_bucket = round_down_to_interval(now_raw, refresh_seconds)
@@ -364,6 +497,9 @@ def _render_live_body(
         _render_line_chart(chart_cols, series["metric"], unit)
     else:
         st.info("No readings in the selected time range.")
+
+    if show_forecast and latest:
+        _render_forecast(proxy, series, latest["time"], unit, scale, offset, state)
 
     csv_text = points_to_csv(series, unit, points)
     st.download_button(
@@ -490,6 +626,7 @@ def main() -> None:
         if use_ma:
             ma_samples = int(st.number_input("Moving average samples", min_value=2, value=10, step=1))
         show_trend = st.checkbox("Show linear trend", value=False)
+        show_forecast = st.checkbox("Show forecast", value=True)
         expected_interval = float(
             st.number_input("Expected interval (s)", min_value=0.1, value=5.0, step=1.0)
         )
@@ -529,6 +666,7 @@ def main() -> None:
             refresh_seconds=refresh_seconds,
             stale_after_seconds=stale_after_seconds,
             series_list=series_list,
+            show_forecast=show_forecast,
         )
 
     if hasattr(st, "fragment"):

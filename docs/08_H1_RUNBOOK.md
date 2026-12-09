@@ -44,5 +44,34 @@ Start only after H2, H3 and H5 are merged and `docker compose up` works. Keep th
 
 ## Known notes
 
-- `config/simulation_24h.json` uses the old Gaussian generator. After H3 is merged, add `model: "realistic"` to the sensors.
+- `config/simulation_24h.json` now uses the H3 `realistic` model (`time_scale: 1`, a real day).
+
+## Demo mode (one simulated day in about 10 minutes)
+
+```bash
+cp .env.example .env
+# in .env set:  COLLECTOR_CONFIG=config/simulation_demo.json
+docker compose up --build
+# open http://localhost:8501  (Last 1 hour, pick a series; the daily curve builds up live)
+```
+
+`simulation_demo.json` is the 24h config with `time_scale: 144` and faster sampling (1/2/5 s). Stored timestamps stay real UTC; only the model's phase is accelerated, so the x axis shows ~10 real minutes that contain a full simulated day. Switch back to `config/simulation_24h.json` for the real run. Reset the data with `docker compose down -v`.
 - The dashboard healthcheck uses Python instead of `curl` (the slim image has no curl).
+
+## Forecast (PyTorch)
+
+The dashboard predicts the selected series 3 hours of model time ahead (about 75 s in demo mode, 3 h in the real run). It needs 4 hours of model time of recent data first (about 100 s in demo mode).
+
+- `forecast.py`: data preparation, network, inference.
+- `train_forecast.py`: generates data with `RealisticModel` and trains one small network per series.
+- `models/forecast.pt`: trained weights; errors compared with "value stays the same" are in `models/forecast_metrics.json`.
+
+```bash
+python -m venv .venv                 # a standard CPython, not the MSYS2 one
+.venv/Scripts/pip install -r requirements-forecast.txt --index-url https://download.pytorch.org/whl/cpu
+.venv/Scripts/pip install -r requirements-dashboard.txt
+.venv/Scripts/python train_forecast.py   # only after changing the generator or sensor settings
+```
+
+The dashboard reads `time_scale` from `COLLECTOR_CONFIG`, so it must match the config the collector runs with. The model is trained and tested on generated data only; its errors say nothing about real sensors.
+
